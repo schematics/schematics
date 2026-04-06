@@ -13,6 +13,33 @@ from .undefined import Undefined
 from .iteration import atoms
 
 __all__ = []
+def _merge_errors(base, new):
+    """Merge two error dictionaries from schematics validation.
+    Handles cases where errors for the same field may be a dict (field errors)
+    or a list (model validator errors). The result preserves all error information.
+    """
+    for key, value in new.items():
+        if key not in base:
+            base[key] = value
+        else:
+            existing = base[key]
+            # Both dicts: merge recursively
+            if isinstance(existing, dict) and isinstance(value, dict):
+                _merge_errors(existing, value)
+            # Both lists: concatenate
+            elif isinstance(existing, list) and isinstance(value, list):
+                base[key] = existing + value
+            # One dict and one list: combine into a list preserving both structures
+            else:
+                # Ensure existing is a list
+                if not isinstance(existing, list):
+                    existing = [existing]
+                # Ensure value is a list
+                if not isinstance(value, list):
+                    value = [value]
+                base[key] = existing + value
+    return base
+
 
 
 def validate(schema, mutable, raw_data=None, trusted_data=None,
@@ -61,7 +88,7 @@ def validate(schema, mutable, raw_data=None, trusted_data=None,
         errors = dict(exc.errors)
         data = exc.partial_data
 
-    errors.update(_validate_model(schema, mutable, data, context))
+    _merge_errors(errors, _validate_model(schema, mutable, data, context))
 
     if errors:
         raise DataError(errors, data)
