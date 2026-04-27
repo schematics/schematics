@@ -15,6 +15,38 @@ from .iteration import atoms
 __all__ = []
 
 
+def _merge_errors(errors, new_errors):
+    """Deep merge new_errors into errors, combining values for overlapping keys
+    instead of replacing them.
+
+    When both errors and new_errors contain the same key:
+    - If both values are dicts, they are recursively merged.
+    - If both values are lists, they are concatenated.
+    - If one value is a dict and the other is a list, the list items are
+      added to the dict under a special key so that no errors are lost.
+
+    This fixes issue #635 where validation errors from child models were
+    lost when parent model validators also raised errors for the same field.
+    """
+    for key, new_value in new_errors.items():
+        if key not in errors:
+            errors[key] = new_value
+        elif isinstance(errors[key], dict) and isinstance(new_value, dict):
+            _merge_errors(errors[key], new_value)
+        elif isinstance(errors[key], list) and isinstance(new_value, list):
+            errors[key] = errors[key] + new_value
+        elif isinstance(errors[key], dict) and isinstance(new_value, list):
+            # Existing errors are nested (dict), new errors are field-level (list).
+            # Preserve nested errors and add field-level errors to the dict.
+            errors[key].setdefault('__general__', []).extend(new_value)
+        else:
+            # Existing errors are field-level (list), new errors are nested (dict).
+            # Replace with nested structure but preserve field-level errors.
+            old_list = errors[key]
+            errors[key] = dict(new_value)
+            errors[key].setdefault('__general__', []).extend(old_list)
+
+
 def validate(schema, mutable, raw_data=None, trusted_data=None,
              partial=False, strict=False, convert=True, context=None, **kwargs):
     """
@@ -61,7 +93,7 @@ def validate(schema, mutable, raw_data=None, trusted_data=None,
         errors = dict(exc.errors)
         data = exc.partial_data
 
-    errors.update(_validate_model(schema, mutable, data, context))
+    _merge_errors(errors, _validate_model(schema, mutable, data, context))
 
     if errors:
         raise DataError(errors, data)
