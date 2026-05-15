@@ -15,38 +15,44 @@ from .iteration import atoms
 __all__ = []
 
 
+def _deep_merge_errors(base, override):
+    """Deep merge two error dictionaries, combining rather than replacing.
+
+    When both base and override have errors for the same key, the errors
+    are combined instead of the override replacing the base. This prevents
+    child field validation errors from being lost when parent model
+    validation errors exist for the same key.
+
+    When both values are dicts, they are recursively merged.
+    When both values are lists, they are concatenated.
+    When one is a dict and the other is a list, both are preserved
+    under the same key by converting the entry into a dict that contains
+    both the nested field errors and the parent-level errors.
+    """
+    merged = dict(base)
+    for key, value in override.items():
+        if key in merged:
+            if isinstance(merged[key], dict) and isinstance(value, dict):
+                merged[key] = _deep_merge_errors(merged[key], value)
+            elif isinstance(merged[key], list) and isinstance(value, list):
+                merged[key] = merged[key] + value
+            elif isinstance(merged[key], dict) and isinstance(value, list):
+                new_dict = dict(merged[key])
+                new_dict["_parent"] = value
+                merged[key] = new_dict
+            elif isinstance(merged[key], list) and isinstance(value, dict):
+                new_dict = dict(value)
+                new_dict["_parent"] = merged[key]
+                merged[key] = new_dict
+            else:
+                merged[key] = value
+        else:
+            merged[key] = value
+    return merged
+
+
 def validate(schema, mutable, raw_data=None, trusted_data=None,
              partial=False, strict=False, convert=True, context=None, **kwargs):
-    """
-    Validate some untrusted data using a model. Trusted data can be passed in
-    the `trusted_data` parameter.
-
-    :param schema:
-        The Schema to use as source for validation.
-    :param mutable:
-        A mapping or instance that can be changed during validation by Schema
-        functions.
-    :param raw_data:
-        A mapping or instance containing new data to be validated.
-    :param partial:
-        Allow partial data to validate; useful for PATCH requests.
-        Essentially drops the ``required=True`` arguments from field
-        definitions. Default: False
-    :param strict:
-        Complain about unrecognized keys. Default: False
-    :param trusted_data:
-        A ``dict``-like structure that may contain already validated data.
-    :param convert:
-        Controls whether to perform import conversion before validating.
-        Can be turned off to skip an unnecessary conversion step if all values
-        are known to have the right datatypes (e.g., when validating immediately
-        after the initial import). Default: True
-
-    :returns: data
-        ``dict`` containing the valid raw_data plus ``trusted_data``.
-        If errors are found, they are raised as a ValidationError with a list
-        of errors attached.
-    """
     if raw_data is None:
         raw_data = mutable
 
@@ -61,7 +67,9 @@ def validate(schema, mutable, raw_data=None, trusted_data=None,
         errors = dict(exc.errors)
         data = exc.partial_data
 
-    errors.update(_validate_model(schema, mutable, data, context))
+    validation_errors = _validate_model(schema, mutable, data, context)
+    if validation_errors:
+        errors = _deep_merge_errors(errors, validation_errors)
 
     if errors:
         raise DataError(errors, data)
@@ -70,19 +78,6 @@ def validate(schema, mutable, raw_data=None, trusted_data=None,
 
 
 def _validate_model(schema, mutable, data, context):
-    """
-    Validate data using model level methods.
-
-    :param schema:
-        The Schema to validate ``data`` against.
-    :param mutable:
-        A mapping or instance that will be passed to the validator containing
-        the original data and that can be mutated.
-    :param data:
-        A dict with data to validate. Invalid items are removed from it.
-    :returns:
-        Errors of the fields that did not pass validation.
-    """
     errors = {}
     invalid_fields = []
 
