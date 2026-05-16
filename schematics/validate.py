@@ -15,38 +15,43 @@ from .iteration import atoms
 __all__ = []
 
 
+def _merge_errors(errors, new_errors):
+    """Merge new validation errors into existing errors without replacing.
+
+    Unlike dict.update(), this function properly merges errors when both
+    dicts have the same key, preserving all error messages. This fixes the
+    bug where child model field-level errors were lost when a parent model
+    validator also raised an error for the same key.
+
+    Handles the following cases:
+    - Both values are dicts: recursively merge
+    - Both values are lists: extend the existing list
+    - Existing is a dict, new is a list: merge list items into the dict
+    - Existing is a list, new is a dict: convert to dict and merge
+    """
+    for key, value in new_errors.items():
+        if key not in errors:
+            errors[key] = value
+        elif isinstance(errors[key], dict) and isinstance(value, dict):
+            _merge_errors(errors[key], value)
+        elif isinstance(errors[key], list) and isinstance(value, list):
+            for v in value:
+                if v not in errors[key]:
+                    errors[key].append(v)
+        elif isinstance(errors[key], dict) and isinstance(value, list):
+            for err in value:
+                if err not in errors[key].get(key, []):
+                    errors[key].setdefault(key, []).append(err)
+        elif isinstance(errors[key], list) and isinstance(value, dict):
+            for err in errors[key]:
+                if err not in value.get(key, []):
+                    value.setdefault(key, []).append(err)
+            errors[key] = value
+    return errors
+
+
 def validate(schema, mutable, raw_data=None, trusted_data=None,
              partial=False, strict=False, convert=True, context=None, **kwargs):
-    """
-    Validate some untrusted data using a model. Trusted data can be passed in
-    the `trusted_data` parameter.
-
-    :param schema:
-        The Schema to use as source for validation.
-    :param mutable:
-        A mapping or instance that can be changed during validation by Schema
-        functions.
-    :param raw_data:
-        A mapping or instance containing new data to be validated.
-    :param partial:
-        Allow partial data to validate; useful for PATCH requests.
-        Essentially drops the ``required=True`` arguments from field
-        definitions. Default: False
-    :param strict:
-        Complain about unrecognized keys. Default: False
-    :param trusted_data:
-        A ``dict``-like structure that may contain already validated data.
-    :param convert:
-        Controls whether to perform import conversion before validating.
-        Can be turned off to skip an unnecessary conversion step if all values
-        are known to have the right datatypes (e.g., when validating immediately
-        after the initial import). Default: True
-
-    :returns: data
-        ``dict`` containing the valid raw_data plus ``trusted_data``.
-        If errors are found, they are raised as a ValidationError with a list
-        of errors attached.
-    """
     if raw_data is None:
         raw_data = mutable
 
@@ -61,7 +66,7 @@ def validate(schema, mutable, raw_data=None, trusted_data=None,
         errors = dict(exc.errors)
         data = exc.partial_data
 
-    errors.update(_validate_model(schema, mutable, data, context))
+    _merge_errors(errors, _validate_model(schema, mutable, data, context))
 
     if errors:
         raise DataError(errors, data)
@@ -70,19 +75,6 @@ def validate(schema, mutable, raw_data=None, trusted_data=None,
 
 
 def _validate_model(schema, mutable, data, context):
-    """
-    Validate data using model level methods.
-
-    :param schema:
-        The Schema to validate ``data`` against.
-    :param mutable:
-        A mapping or instance that will be passed to the validator containing
-        the original data and that can be mutated.
-    :param data:
-        A dict with data to validate. Invalid items are removed from it.
-    :returns:
-        Errors of the fields that did not pass validation.
-    """
     errors = {}
     invalid_fields = []
 
