@@ -15,6 +15,42 @@ from .iteration import atoms
 __all__ = []
 
 
+def _merge_errors(errors, new_errors):
+    """
+    Merge new_errors into errors dict, combining values for shared keys
+    instead of replacing them.
+
+    :param errors:
+        Existing errors dict to merge into.
+    :param new_errors:
+        New errors dict to merge from.
+    """
+    for key, value in new_errors.items():
+        if key not in errors:
+            errors[key] = value
+        else:
+            existing = errors[key]
+            if isinstance(existing, dict) and isinstance(value, dict):
+                _merge_errors(existing, value)
+            elif isinstance(existing, list) and isinstance(value, list):
+                errors[key] = existing + value
+            elif isinstance(existing, dict) and isinstance(value, list):
+                # Model-level validation errors (list) and field-level
+                # validation errors (dict) for the same key; merge list
+                # items into the dict using a numeric index key.
+                for i, item in enumerate(value):
+                    existing[i] = item
+            elif isinstance(existing, list) and isinstance(value, dict):
+                # Field-level validation errors (dict) and model-level
+                # validation errors (list) for the same key; merge dict
+                # entries into a new dict with list items indexed.
+                merged = {}
+                for i, item in enumerate(existing):
+                    merged[i] = item
+                merged.update(value)
+                errors[key] = merged
+
+
 def validate(schema, mutable, raw_data=None, trusted_data=None,
              partial=False, strict=False, convert=True, context=None, **kwargs):
     """
@@ -61,7 +97,9 @@ def validate(schema, mutable, raw_data=None, trusted_data=None,
         errors = dict(exc.errors)
         data = exc.partial_data
 
-    errors.update(_validate_model(schema, mutable, data, context))
+    model_errors = _validate_model(schema, mutable, data, context)
+    if model_errors:
+        _merge_errors(errors, model_errors)
 
     if errors:
         raise DataError(errors, data)
