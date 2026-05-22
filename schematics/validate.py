@@ -15,6 +15,45 @@ from .iteration import atoms
 __all__ = []
 
 
+def _merge_errors(errors, new_errors):
+    """Merge new_errors into errors dict recursively.
+
+    Unlike dict.update(), this function does not replace existing error keys.
+    Instead, when both the existing value and the new value for the same key
+    are dicts, they are merged recursively. When one or both values are lists,
+    the items are combined. This prevents field-level validation errors from
+    being overwritten by model-level validation errors for the same key.
+
+    Fixes #635 - Validation error is lost due to replacement with parent model
+    validation error.
+    """
+    for key, new_value in new_errors.items():
+        if key in errors:
+            existing_value = errors[key]
+            if isinstance(existing_value, dict) and isinstance(new_value, dict):
+                _merge_errors(existing_value, new_value)
+            elif isinstance(existing_value, dict):
+                existing_value.setdefault('_errors', [])
+                if isinstance(new_value, list):
+                    existing_value['_errors'].extend(new_value)
+                else:
+                    existing_value['_errors'].append(new_value)
+            elif isinstance(new_value, dict):
+                errors[key] = {'_errors': [existing_value]}
+                errors[key].update(new_value)
+            else:
+                if isinstance(existing_value, list) and isinstance(new_value, list):
+                    errors[key] = existing_value + new_value
+                elif isinstance(existing_value, list):
+                    existing_value.append(new_value)
+                elif isinstance(new_value, list):
+                    errors[key] = [existing_value] + new_value
+                else:
+                    errors[key] = [existing_value, new_value]
+        else:
+            errors[key] = new_value
+
+
 def validate(schema, mutable, raw_data=None, trusted_data=None,
              partial=False, strict=False, convert=True, context=None, **kwargs):
     """
@@ -61,7 +100,9 @@ def validate(schema, mutable, raw_data=None, trusted_data=None,
         errors = dict(exc.errors)
         data = exc.partial_data
 
-    errors.update(_validate_model(schema, mutable, data, context))
+    model_errors = _validate_model(schema, mutable, data, context)
+    if model_errors:
+        _merge_errors(errors, model_errors)
 
     if errors:
         raise DataError(errors, data)
