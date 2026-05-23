@@ -12,7 +12,38 @@ from .transforms import import_loop, validation_converter
 from .undefined import Undefined
 from .iteration import atoms
 
+try:
+    from collections.abc import Mapping
+except ImportError:
+    from collections import Mapping
+
 __all__ = []
+
+
+def _merge_errors(errors, new_errors):
+    """Merge new_errors into errors dict, properly handling nested structures.
+
+    Unlike dict.update(), this function recursively merges nested error dicts
+    instead of replacing them, ensuring that sub-field errors are not lost when
+    model-level validation errors are added for the same field.
+    """
+    for key, value in new_errors.items():
+        if key not in errors:
+            errors[key] = value
+        elif isinstance(errors[key], Mapping) and isinstance(value, Mapping):
+            if not isinstance(errors[key], dict):
+                errors[key] = dict(errors[key])
+            _merge_errors(errors[key], value)
+        elif isinstance(errors[key], Mapping) and isinstance(value, list):
+            errors[key] = dict(errors[key])
+            errors[key][''] = list(value)
+        elif isinstance(errors[key], list) and isinstance(value, Mapping):
+            old = list(errors[key])
+            errors[key] = dict(value)
+            errors[key][''] = old
+        elif isinstance(errors[key], list) and isinstance(value, list):
+            errors[key] = list(errors[key]) + list(value)
+    return errors
 
 
 def validate(schema, mutable, raw_data=None, trusted_data=None,
@@ -61,7 +92,7 @@ def validate(schema, mutable, raw_data=None, trusted_data=None,
         errors = dict(exc.errors)
         data = exc.partial_data
 
-    errors.update(_validate_model(schema, mutable, data, context))
+    _merge_errors(errors, _validate_model(schema, mutable, data, context))
 
     if errors:
         raise DataError(errors, data)
