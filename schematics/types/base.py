@@ -855,7 +855,7 @@ class DateTimeType(BaseType):
             # Delegate to external parser.
             try:
                 dt = self.parser(value)
-            except:
+            except Exception:
                 raise ConversionError(self.messages['parse_external'].format(value))
         else:
             # Use built-in parser.
